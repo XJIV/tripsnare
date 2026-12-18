@@ -10,7 +10,11 @@ What is checked:
     Read, Edit, MultiEdit, Write,
     NotebookEdit, Glob, Grep, LS          the file path or pattern the tool is aimed at
 The text a tool writes (Write content, Edit strings) is NOT checked, so writing a .gitignore that lists
-.env is fine. Bad input or a missing rules file also blocks (fail closed), with a message saying why.
+.env is fine. Bad input, a missing or broken rules file, or any crash also blocks (fail closed, exit 2).
+
+Not covered: a search over a whole folder (Grep on ".", grep -r) reads files inside it, .env included, without
+naming them. Use Claude Code's own deny rules, e.g. "Read(./.env)", for that.
+If `python` is not on PATH the hook cannot start and nothing is blocked: use full paths, and test it once.
 
 Setup in .claude/settings.json (use the full path to hook.py):
     {"hooks": {"PreToolUse": [{"matcher": "Bash|Read|Edit|MultiEdit|Write|NotebookEdit|Glob|Grep|LS",
@@ -44,7 +48,9 @@ def decide(raw: str, rules: dict, err: TextIO, today: dt.date | None = None) -> 
         event = json.loads(raw)
         tool = event["tool_name"]
         tool_input = event.get("tool_input") or {}
-    except (ValueError, KeyError, TypeError):
+        if not isinstance(tool, str) or not isinstance(tool_input, dict):
+            raise TypeError("unexpected shape")
+    except (ValueError, KeyError, TypeError, AttributeError):
         print("guard hook: could not read the tool call, so it is blocked.", file=err)
         return 2
     problems: list[str] = []
@@ -62,14 +68,20 @@ def decide(raw: str, rules: dict, err: TextIO, today: dt.date | None = None) -> 
 
 
 def main(argv: list[str]) -> int:
-    rules_path = guard.HERE / "rules.json"
-    if "--rules" in argv:
-        rules_path = Path(argv[argv.index("--rules") + 1])
-    if not rules_path.exists():
-        print(f"guard hook: no rules file at {rules_path}, so every tool is blocked. "
-              "Copy rules.example.json to rules.json.", file=sys.stderr)
+    """Any failure blocks with exit 2. A crash would exit 1, which Claude Code does NOT treat as a block."""
+    try:
+        rules_path = guard.HERE / "rules.json"
+        if "--rules" in argv:
+            rules_path = Path(argv[argv.index("--rules") + 1])
+        if not rules_path.exists():
+            print(f"guard hook: no rules file at {rules_path}, so every tool is blocked. "
+                  "Copy rules.example.json to rules.json.", file=sys.stderr)
+            return 2
+        return decide(sys.stdin.read(), guard.load_rules(rules_path), sys.stderr)
+    except Exception as e:  # noqa: BLE001 - fail closed on anything
+        print(f"guard hook: error ({type(e).__name__}: {e}), so the tool is blocked. "
+              "Check rules.json and the hook setup.", file=sys.stderr)
         return 2
-    return decide(sys.stdin.read(), guard.load_rules(rules_path), sys.stderr)
 
 
 if __name__ == "__main__":

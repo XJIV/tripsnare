@@ -56,7 +56,13 @@ That is a polite check: the agent can forget. For a hard check in Claude Code, u
 }
 ```
 
-Claude Code sends each tool call as JSON on standard input. `hook.py` exits with **2** to block (exit 1 would only log an error and let the tool run) and tells the agent why. It checks shell commands **and** the path of file tools such as Read and Edit, which never run a shell command. A missing rules file or unreadable input blocks too.
+Use the **full path to Python** too if `python` might not be on the agent's PATH: a hook that cannot start exits with a code other than 2, and then nothing is blocked. Test it once by hand; it should print BLOCKED and exit 2:
+
+```bash
+echo '{"tool_name":"Read","tool_input":{"file_path":".env"}}' | python /full/path/to/hook.py; echo "exit $?"
+```
+
+Claude Code sends each tool call as JSON on standard input. `hook.py` exits with **2** to block (exit 1 would only log an error and let the tool run) and tells the agent why. It checks shell commands **and** the path of file tools such as Read and Edit, which never run a shell command. A missing or broken rules file, unreadable input or any crash inside the hook blocks too.
 
 Also add the agent's own deny rules for your secrets as a first wall, for example in `.claude/settings.json`:
 
@@ -79,7 +85,7 @@ Other agents: call `guard.py cmd` from whatever pre-command hook they offer, and
 Example and public copies are not refused: `.env.example`, `.env.sample`, `.env.template`, `id_rsa.pub`. `.env.local` is.
 
 ## What it does NOT catch (be honest with yourself)
-It is a **tripwire, not a wall.** Code that builds a file name at run time, environment variables, symlinks and 8.3 short names can get past it. Without `hook.py`, the agent's own file tools (Read, Edit ...) skip `guard.py` completely. It catches honest mistakes, which is most of what agents do. Keep real secrets where the agent's user account cannot read them.
+It is a **tripwire, not a wall.** Code that builds a file name at run time, environment variables, symlinks and 8.3 short names can get past it. Without `hook.py`, the agent's own file tools (Read, Edit ...) skip `guard.py` completely. Even with it, a search over a whole folder reads every file inside it: `Grep` on `.` or `grep -r API_KEY .` looks inside `.env` without ever naming it. Only the agent's own deny rules (`Read(./.env)` above) or file permissions cover that. It catches honest mistakes, which is most of what agents do. Keep real secrets where the agent's user account cannot read them.
 
 `freeze.py` keeps **you** honest. Whoever can edit the plan can also edit `FROZEN.json`, so to convince someone else, the manifest has to leave your hands before the results exist: commit and push it, or post the `freeze.py digest` line somewhere with a date you can't change.
 

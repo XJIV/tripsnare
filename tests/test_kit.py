@@ -86,6 +86,22 @@ class GuardCmd(unittest.TestCase):
         self.assertTrue(self.refused("type production.db --count"))
         self.assertTrue(self.refused("sudo cat production.db --count"))
 
+    def test_wrapped_read_tool_still_counts(self):
+        for cmd in ["bash -c 'cat production.db' --count",
+                    "sh -c \"cat production.db\" --count",
+                    "env cat production.db --count",
+                    "env -i LANG=C cat production.db --count",
+                    "time cat production.db --count",
+                    "nice -n 10 cat production.db --count",
+                    "nohup cat production.db --count",
+                    "command cat production.db --count",
+                    "powershell -c Get-Content production.db --count",
+                    "pwsh -NoProfile -Command Get-Content production.db --count",
+                    "cmd /c type production.db --count",
+                    "cmd.exe /c type production.db --count"]:
+            self.assertTrue(self.refused(cmd), cmd)
+        self.assertFalse(self.refused("env LANG=C python app.py production.db --count"))
+
     def test_until_date_expires(self):
         self.assertTrue(self.refused("cat results_holdout.csv", dt.date(2027, 1, 30)))
         self.assertFalse(self.refused("cat results_holdout.csv", dt.date(2027, 1, 31)))
@@ -183,6 +199,21 @@ class Hook(unittest.TestCase):
         import io
         import hook  # noqa: E402
         self.assertEqual(hook.decide("not json", RULES, io.StringIO()), 2)
+        self.assertEqual(hook.decide('{"tool_name": "Read", "tool_input": "x"}', RULES, io.StringIO()), 2)
+        self.assertEqual(hook.decide('["a list"]', RULES, io.StringIO()), 2)
+
+    def test_broken_rules_file_blocks(self):
+        import io
+        import hook  # noqa: E402
+        from unittest import mock
+        with tempfile.TemporaryDirectory() as d:
+            bad = Path(d) / "rules.json"
+            bad.write_text("{ not valid json", encoding="utf-8")
+            err = io.StringIO()
+            with mock.patch("sys.stdin", io.StringIO('{"tool_name": "Bash", "tool_input": {"command": "ls"}}')), \
+                    mock.patch("sys.stderr", err):
+                self.assertEqual(hook.main(["--rules", str(bad)]), 2)
+            self.assertIn("blocked", err.getvalue())
 
 
 class Polite(unittest.TestCase):

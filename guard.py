@@ -42,8 +42,14 @@ HERE = Path(__file__).resolve().parent
 NEG = re.compile(r"\b(never|not|no|don't|do not|forbidden|without|nobody|refuse[sd]?|off-limits|must not)\b", re.I)
 # pieces: ; & && | || newlines, and the inside of $( ), <( ), >( ) and `backticks`
 SPLIT = re.compile(r";|&|\||\r?\n|[$<>]\(|\)|`")
-# a raw read tool: a command word at the start of a piece, or a read call anywhere in it
-READ_CMD = re.compile(r"^\s*(?:sudo\s+|xargs\s+)*(sqlite3|get-content|gc|type|copy|cp|cat|head|tail|sed|awk|grep|"
+# a raw read tool: a command word at the start of a piece (after any wrappers), or a read call anywhere in it
+WRAPPERS = (r"(?:(?:sudo|xargs|env|time|nice|nohup|command|exec|stdbuf|timeout)\b(?:\s+-{1,2}[\w-]+(?:\s+\d+)?)*\s+"
+            r"|[a-z_]\w*=\S*\s+"                                         # VAR=value
+            r"|\d+(?:\.\d+)?[smhd]?\s+(?=\S)"                            # timeout 10 cat ...
+            r"|(?:ba|z|da|k)?sh(?:\.exe)?\s+(?:-\w+\s+)*"                # bash -c, sh -lc
+            r"|(?:powershell|pwsh)(?:\.exe)?\s+(?:-\w+\s+)*"             # powershell -NoProfile -Command
+            r"|cmd(?:\.exe)?\s+(?:/\w\s+)*)")                            # cmd /c
+READ_CMD = re.compile(r"^\s*" + WRAPPERS + r"*(sqlite3|get-content|gc|type|copy|cp|cat|head|tail|sed|awk|grep|"
                       r"select-string|more|less|strings|xxd|od|base64)\b", re.I)
 READ_CALL = re.compile(r"open\(|connect\(|read_text|read_bytes|python\S*\s+-c\b", re.I)
 # "do not forget to open X" is an instruction, not a ban
