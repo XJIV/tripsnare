@@ -62,6 +62,12 @@ Use the **full path to Python** too if `python` might not be on the agent's PATH
 echo '{"tool_name":"Read","tool_input":{"file_path":".env"}}' | python /full/path/to/hook.py; echo "exit $?"
 ```
 
+On Windows PowerShell:
+
+```powershell
+'{"tool_name":"Read","tool_input":{"file_path":".env"}}' | python C:\full\path\to\hook.py; "exit $LASTEXITCODE"
+```
+
 Claude Code sends each tool call as JSON on standard input. `hook.py` exits with **2** to block (exit 1 would only log an error and let the tool run) and tells the agent why. It checks shell commands **and** the path of file tools such as Read and Edit, which never run a shell command. A missing or broken rules file, unreadable input or any crash inside the hook blocks too.
 
 Also add the agent's own deny rules for your secrets as a first wall, for example in `.claude/settings.json`:
