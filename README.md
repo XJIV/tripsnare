@@ -11,7 +11,7 @@ Small, dependency-free Python tools for people who let AI coding agents (Claude 
 | `freeze.py` | Moving the goalposts: lock a plan **before** you see the results, and prove later that it didn't change. |
 | `polite_fetch.py` | Getting your IP banned: robots.txt, a minimum gap between fetches, and a hard stop on 429/403. |
 
-Standard library only. Python 3.10+. Windows, macOS and Linux.
+Standard library only. Python 3.10+. Tested on Windows and Linux on every push; nothing in it is platform-specific, so macOS should work too.
 
 ## Quick start
 
