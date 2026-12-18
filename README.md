@@ -1,4 +1,6 @@
-# Agent Safety Kit
+# tripsnare
+
+[![tests](https://github.com/XJIV/tripsnare/actions/workflows/tests.yml/badge.svg)](https://github.com/XJIV/tripsnare/actions/workflows/tests.yml)
 
 Three small, dependency-free Python tools for people who let AI coding agents (Claude Code, Cursor, Codex ...) work on real projects.
 
@@ -50,6 +52,11 @@ For a hard check instead of a polite one, call it from a pre-tool hook (Claude C
 
 ## What it does NOT catch (be honest with yourself)
 It is a **tripwire, not a wall.** Code that builds a file name at run time, environment variables, symlinks and 8.3 short names can get past it. It catches honest mistakes, which is most of what agents do. Keep real secrets where the agent's user account cannot read them.
+
+## How it compares
+tripsnare is deliberately small: three files you can read in ten minutes, nothing to install, no network calls (except `polite_fetch.py`, which is the point). It is for catching everyday mistakes early.
+
+If you need real isolation, run the agent in a container or virtual machine. If you need a policy engine, audit trail or ML-based action classifier, use a dedicated agent-security framework. These tools fit alongside those, not instead of them.
 
 ## Origin
 Built while running several AI agents on long projects. Each rule here exists because something nearly went wrong without it.
