@@ -1,0 +1,7 @@
+__pycache__/
+*.pyc
+rules.json
+guard.log
+FROZEN.json
+state/
+.env
