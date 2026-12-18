@@ -3,10 +3,15 @@
     python freeze.py add <file> [note...]   record the file's sha256 in FROZEN.json (refuses if already frozen)
     python freeze.py verify                 check every frozen file; exit 1 if any changed or went missing
     python freeze.py list                   show what is frozen, when, and why
+    python freeze.py digest                 print one sha256 of FROZEN.json, to post somewhere you can't edit
 
 Why: when you test an idea (a pricing rule, a prompt, an A/B test), it is tempting to adjust the plan after a
 peek at the data. Freezing the plan file first, then re-checking its hash before you read the result, makes
-"I didn't move the goalposts" something you can prove, to yourself and to others.
+"I didn't move the goalposts" something you can check.
+
+Limit: whoever can edit the plan can also edit FROZEN.json. On its own it keeps you honest with yourself.
+To prove it to others, the manifest must leave your hands BEFORE the results exist: commit and push it,
+or post the `digest` line somewhere with a date you can't change (a public commit, an email, a timestamp service).
 
 FROZEN.json sits next to the files by default (--manifest <path> to change). Paths are stored relative to
 the manifest, so the folder can be moved or shared. Standard library only.
@@ -74,6 +79,11 @@ def verify(manifest: Path) -> list[str]:
     return bad
 
 
+def digest(manifest: Path) -> str:
+    """one sha256 for the whole manifest: post it somewhere you can't edit later"""
+    return sha256(manifest)
+
+
 def main(argv: list[str]) -> int:
     manifest = Path("FROZEN.json")
     if "--manifest" in argv:
@@ -91,6 +101,12 @@ def main(argv: list[str]) -> int:
         for b in bad:
             print("  -", b)
         return 0 if not bad else 1
+    if argv[:1] == ["digest"]:
+        if not manifest.is_file():
+            print(f"freeze: no manifest at {manifest}")
+            return 1
+        print(digest(manifest))
+        return 0
     if argv[:1] == ["list"]:
         for e in load(manifest)["frozen"]:
             print(f"- {e['file']}  {e['frozen_at']}  {e['note']}")

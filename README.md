@@ -2,11 +2,12 @@
 
 [![tests](https://github.com/XJIV/tripsnare/actions/workflows/tests.yml/badge.svg)](https://github.com/XJIV/tripsnare/actions/workflows/tests.yml)
 
-Three small, dependency-free Python tools for people who let AI coding agents (Claude Code, Cursor, Codex ...) work on real projects.
+Small, dependency-free Python tools for people who let AI coding agents (Claude Code, Cursor, Codex ...) work on real projects.
 
 | Tool | What it stops |
 |---|---|
 | `guard.py` | An agent running a command or following a brief that touches files you protected (secrets, a live database, sealed results). |
+| `hook.py` | The same check as a Claude Code `PreToolUse` hook, so a refusal really blocks, file tools included. |
 | `freeze.py` | Moving the goalposts: lock a plan **before** you see the results, and prove later that it didn't change. |
 | `polite_fetch.py` | Getting your IP banned: robots.txt, a minimum gap between fetches, and a hard stop on 429/403. |
 
@@ -20,10 +21,11 @@ python guard.py cmd "cat .env"          # -> guard: cmd REFUSED
 python guard.py cmd "python app.py production.db --count"   # -> OK (allowed flag)
 python guard.py brief agent_brief.md    # check instructions before launching an agent
 
-python freeze.py add plan_v1.md "rules fixed before backtest"
+python freeze.py add plan_v1.md "rules fixed before the test"
 python freeze.py verify                 # exit 1 if any frozen file changed
+python freeze.py digest                 # one hash to post somewhere you can't edit
 
-python -m unittest discover -s tests    # 23 offline tests
+python -m unittest discover -s tests    # offline tests
 ```
 
 ```python
@@ -39,22 +41,50 @@ Tell the agent in its rules file (CLAUDE.md, AGENTS.md ...):
 
 > Before any command that reads data, run `python guard.py cmd "<command>"`. If it says REFUSED, stop and ask me.
 
-For a hard check instead of a polite one, call it from a pre-tool hook (Claude Code `PreToolUse`, for example) and block on exit code 1.
+That is a polite check: the agent can forget. For a hard check in Claude Code, use `hook.py` as a `PreToolUse` hook. Put this in `.claude/settings.json` (full path to `hook.py`):
+
+```json
+{
+  "hooks": {
+    "PreToolUse": [
+      {
+        "matcher": "Bash|Read|Edit|MultiEdit|Write|NotebookEdit|Glob|Grep|LS",
+        "hooks": [{ "type": "command", "command": "python /full/path/to/hook.py" }]
+      }
+    ]
+  }
+}
+```
+
+Claude Code sends each tool call as JSON on standard input. `hook.py` exits with **2** to block (exit 1 would only log an error and let the tool run) and tells the agent why. It checks shell commands **and** the path of file tools such as Read and Edit, which never run a shell command. A missing rules file or unreadable input blocks too.
+
+Also add the agent's own deny rules for your secrets as a first wall, for example in `.claude/settings.json`:
+
+```json
+{ "permissions": { "deny": ["Read(./.env)", "Read(./.env.*)", "Read(./secrets.json)"] } }
+```
+
+Other agents: call `guard.py cmd` from whatever pre-command hook they offer, and treat exit code 1 as "block".
 
 ## What `guard.py` catches
-- protected names anywhere in a command, checked **piece by piece** (`;` `&&` `||` `|` and newlines)
+- protected names anywhere in a command, checked **piece by piece** (`;` `&` `&&` `|` `||`, newlines, `$( )` and backticks)
 - simple disguises: `'prod'+'uction.db'`, `se"cre"ts.json`, `^`-escapes
 - wildcards aimed at a protected name: `*.env`, `prod*.db`, `secr?ts.json`
-- climbing out of a safe folder: `snapshots/../production.db`
+- climbing out of a safe folder: `snapshots/../production.db`; a safe folder only counts when the name is **inside** it (`snapshots/production.db`, not `production.db snapshots/`)
 - an allow flag (`--count`) used next to a raw read tool (`sqlite3`, `cat`, `python -c` ...)
+- briefs that look like a ban but aren't: "Do not forget to open X"
 - briefs that say "Open X, never write" (the "never" comes too late) rather than "Never open X"
 - rules that expire by themselves (`"until": "2027-01-31"`)
 
+Example and public copies are not refused: `.env.example`, `.env.sample`, `.env.template`, `id_rsa.pub`. `.env.local` is.
+
 ## What it does NOT catch (be honest with yourself)
-It is a **tripwire, not a wall.** Code that builds a file name at run time, environment variables, symlinks and 8.3 short names can get past it. It catches honest mistakes, which is most of what agents do. Keep real secrets where the agent's user account cannot read them.
+It is a **tripwire, not a wall.** Code that builds a file name at run time, environment variables, symlinks and 8.3 short names can get past it. Without `hook.py`, the agent's own file tools (Read, Edit ...) skip `guard.py` completely. It catches honest mistakes, which is most of what agents do. Keep real secrets where the agent's user account cannot read them.
+
+`freeze.py` keeps **you** honest. Whoever can edit the plan can also edit `FROZEN.json`, so to convince someone else, the manifest has to leave your hands before the results exist: commit and push it, or post the `freeze.py digest` line somewhere with a date you can't change.
 
 ## How it compares
-tripsnare is deliberately small: three files you can read in ten minutes, nothing to install, no network calls (except `polite_fetch.py`, which is the point). It is for catching everyday mistakes early.
+tripsnare is deliberately small: a few short files you can read in fifteen minutes, nothing to install, no network calls (except `polite_fetch.py`, which is the point). It is for catching everyday mistakes early.
 
 If you need real isolation, run the agent in a container or virtual machine. If you need a policy engine, audit trail or ML-based action classifier, use a dedicated agent-security framework. These tools fit alongside those, not instead of them.
 

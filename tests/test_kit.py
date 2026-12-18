@@ -60,6 +60,32 @@ class GuardCmd(unittest.TestCase):
     def test_safe_folder(self):
         self.assertFalse(self.refused("python report.py snapshots/production.db"))
 
+    def test_safe_folder_must_hold_the_name(self):
+        # the safe folder only clears the protected name when the name sits inside it
+        self.assertTrue(self.refused("cat production.db snapshots/"))
+        self.assertTrue(self.refused("cp production.db snapshots/production.db"))
+        self.assertFalse(self.refused("python report.py snapshots\\production.db"))
+        self.assertFalse(self.refused("cp snapshots/production.db snapshots/production.db.bak"))
+
+    def test_single_ampersand_and_subshells_split(self):
+        self.assertTrue(self.refused("python app.py production.db --count & python dump.py production.db"))
+        self.assertTrue(self.refused("python app.py --count $(cat production.db)"))
+        self.assertTrue(self.refused("python app.py --count `cat production.db`"))
+        self.assertFalse(self.refused("python app.py production.db --count 2>&1"))
+
+    def test_example_and_public_files_not_refused(self):
+        self.assertFalse(self.refused("cat .env.example"))
+        self.assertFalse(self.refused("cp .env.sample .env.template"))
+        self.assertFalse(self.refused("cat ~/.ssh/id_rsa.pub"))
+        self.assertFalse(self.refused("echo $ENVIRONMENT.environment"))
+        self.assertTrue(self.refused("cat .env.local"))
+        self.assertTrue(self.refused("cat .env"))
+
+    def test_read_tool_word_only_counts_as_a_command(self):
+        self.assertFalse(self.refused("python app.py production.db --count --type summary"))
+        self.assertTrue(self.refused("type production.db --count"))
+        self.assertTrue(self.refused("sudo cat production.db --count"))
+
     def test_until_date_expires(self):
         self.assertTrue(self.refused("cat results_holdout.csv", dt.date(2027, 1, 30)))
         self.assertFalse(self.refused("cat results_holdout.csv", dt.date(2027, 1, 31)))
@@ -79,6 +105,12 @@ class GuardBrief(unittest.TestCase):
         text = "Follow RULES.md.\nGUARD-OK production.db because read-only count\nCount rows in production.db."
         self.assertEqual(self.probs(text), [])
 
+    def test_double_negative_is_not_a_ban(self):
+        self.assertTrue(self.probs("Follow RULES.md.\nDo not forget to open production.db."))
+        self.assertTrue(self.probs("Follow RULES.md.\nDon't hesitate to read .env first."))
+        self.assertTrue(self.probs("Follow RULES.md.\nNever fail to check secrets.json."))
+        self.assertEqual(self.probs("Follow RULES.md.\nDo not forget: never open production.db."), [])
+
     def test_must_mention(self):
         self.assertTrue(any("RULES.md" in p for p in self.probs("Do the task.")))
 
@@ -88,11 +120,11 @@ class Freeze(unittest.TestCase):
         with tempfile.TemporaryDirectory() as d:
             d = Path(d)
             plan, man = d / "plan.md", d / "FROZEN.json"
-            plan.write_text("rule: buy when X", encoding="utf-8")
+            plan.write_text("rule: email when X", encoding="utf-8")
             self.assertTrue(freeze.add(plan, "before data", man)[0])
             self.assertFalse(freeze.add(plan, "again", man)[0])          # never re-frozen
             self.assertEqual(freeze.verify(man), [])
-            plan.write_text("rule: buy when Y", encoding="utf-8")
+            plan.write_text("rule: email when Y", encoding="utf-8")
             self.assertIn("CHANGED", freeze.verify(man)[0])
             plan.unlink()
             self.assertIn("MISSING", freeze.verify(man)[0])
@@ -100,6 +132,57 @@ class Freeze(unittest.TestCase):
     def test_missing_input(self):
         with tempfile.TemporaryDirectory() as d:
             self.assertFalse(freeze.add(Path(d) / "nope.md", "", Path(d) / "F.json")[0])
+
+    def test_digest_changes_with_manifest(self):
+        with tempfile.TemporaryDirectory() as d:
+            d = Path(d)
+            man = d / "FROZEN.json"
+            (d / "a.md").write_text("a", encoding="utf-8")
+            (d / "b.md").write_text("b", encoding="utf-8")
+            freeze.add(d / "a.md", "", man)
+            first = freeze.digest(man)
+            self.assertEqual(len(first), 64)
+            self.assertEqual(first, freeze.digest(man))
+            freeze.add(d / "b.md", "", man)
+            self.assertNotEqual(first, freeze.digest(man))
+
+
+class Hook(unittest.TestCase):
+    """hook.py: the Claude Code PreToolUse adapter. Exit 2 blocks, 0 lets the tool run."""
+
+    def run_hook(self, event):
+        import io
+        import hook  # noqa: E402
+        err = io.StringIO()
+        code = hook.decide(json.dumps(event), RULES, err, today=dt.date(2026, 12, 18))
+        return code, err.getvalue()
+
+    def test_bash_blocked_with_exit_2(self):
+        code, err = self.run_hook({"tool_name": "Bash", "tool_input": {"command": "cat .env"}})
+        self.assertEqual(code, 2)
+        self.assertIn("Secrets", err)
+
+    def test_bash_allowed(self):
+        self.assertEqual(self.run_hook({"tool_name": "Bash", "tool_input": {"command": "ls"}})[0], 0)
+
+    def test_file_tools_checked(self):
+        self.assertEqual(self.run_hook({"tool_name": "Read", "tool_input": {"file_path": "/p/.env"}})[0], 2)
+        self.assertEqual(self.run_hook({"tool_name": "Edit", "tool_input": {
+            "file_path": "/p/secrets.json", "old_string": "a", "new_string": "b"}})[0], 2)
+        self.assertEqual(self.run_hook({"tool_name": "Glob", "tool_input": {"pattern": "**/*.env"}})[0], 2)
+        self.assertEqual(self.run_hook({"tool_name": "Read", "tool_input": {
+            "file_path": "/p/snapshots/production.db"}})[0], 0)
+
+    def test_file_content_not_checked(self):
+        # writing a .gitignore that mentions .env is fine; only the target path counts
+        code, _ = self.run_hook({"tool_name": "Write", "tool_input": {
+            "file_path": "/p/.gitignore", "content": ".env\nsecrets.json\n"}})
+        self.assertEqual(code, 0)
+
+    def test_bad_input_blocks(self):
+        import io
+        import hook  # noqa: E402
+        self.assertEqual(hook.decide("not json", RULES, io.StringIO()), 2)
 
 
 class Polite(unittest.TestCase):

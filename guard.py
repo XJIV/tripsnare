@@ -12,14 +12,17 @@ The rules live in a JSON file (see rules.example.json):
              "until" date (ISO, e.g. "2027-01-31"), after which the rule switches off by itself.
 
 How a command is checked:
-  * It is split into pieces at ; && || | and newlines, and each piece is judged alone, so an allowed
-    flag in one piece cannot clear a protected name in another.
+  * It is split into pieces at ; & && | || newlines, $( ) and backticks, and each piece is judged alone, so
+    an allowed flag in one piece cannot clear a protected name in another.
+  * A safe folder clears a name only when the name sits inside it (snapshots/production.db).
+  * Example and public copies (.env.example, .env.sample, id_rsa.pub) are not protected; .env.local is.
   * Simple disguises are undone: 'sec' + 'rets.db', se"cre"ts.db and ^-escapes are joined back.
   * A wildcard aimed at a protected name (secr*.db, secrets.d?) is refused even with an allow flag.
   * An allow flag never clears a piece that also uses a raw read tool (cat, sqlite3, python -c, Get-Content ...).
 How a brief is checked:
   * A line naming a protected item is fine only if a forbidding word (never / do not / no / without ...)
-    comes BEFORE the name on that line: "Never open X" passes, "Open X, never write" does not.
+    comes BEFORE the name on that line: "Never open X" passes, "Open X, never write" does not, and neither
+    does "Do not forget to open X".
   * "GUARD-OK <name> because <reason>" on its own line clears that name for the whole brief, on purpose and on record.
 
 This is a TRIPWIRE, not a wall. It catches honest mistakes and simple shapes. Code that builds a file name at
@@ -37,9 +40,16 @@ from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 NEG = re.compile(r"\b(never|not|no|don't|do not|forbidden|without|nobody|refuse[sd]?|off-limits|must not)\b", re.I)
-SPLIT = re.compile(r";|&&|\|\||\||\r?\n")
-READ_TOOL = re.compile(r"\b(sqlite3|get-content|gc|type|copy|cp|cat|head|tail|sed|awk|grep|select-string|more|less|"
-                       r"open\(|connect\(|read_text|read_bytes)\b|python\S*\s+-c\b", re.I)
+# pieces: ; & && | || newlines, and the inside of $( ), <( ), >( ) and `backticks`
+SPLIT = re.compile(r";|&|\||\r?\n|[$<>]\(|\)|`")
+# a raw read tool: a command word at the start of a piece, or a read call anywhere in it
+READ_CMD = re.compile(r"^\s*(?:sudo\s+|xargs\s+)*(sqlite3|get-content|gc|type|copy|cp|cat|head|tail|sed|awk|grep|"
+                      r"select-string|more|less|strings|xxd|od|base64)\b", re.I)
+READ_CALL = re.compile(r"open\(|connect\(|read_text|read_bytes|python\S*\s+-c\b", re.I)
+# "do not forget to open X" is an instruction, not a ban
+DOUBLE_NEG = re.compile(r"\b(?:never|not|don't|do not|no)\s+(?:forget|fail|hesitate|neglect|skip|miss)\b", re.I)
+# copies that are safe by convention: .env.example, id_rsa.pub ...
+SAFE_SUFFIX = re.compile(r"\.(?:example|sample|template|dist|pub)\b")
 
 
 # ---------- rules ----------
@@ -95,6 +105,31 @@ def wildcard_hits(low: str, it: dict) -> bool:
     return any(re.search(re.escape(s) + r"[\w.]*[*?\[]", low) for s in stems(it))
 
 
+def name_spots(low: str, name: str) -> list[int]:
+    """Where a protected name appears as a file name. .env matches .env and .env.local,
+    not .environment, .env.example or .env.sample."""
+    out = []
+    for mo in re.finditer(re.escape(name.lower()), low):
+        rest = low[mo.end():]
+        if re.match(r"\w", rest) or SAFE_SUFFIX.match(rest):
+            continue
+        out.append(mo.start())
+    return out
+
+
+def inside_safe_folder(low: str, spots: list[int], places: list[str]) -> bool:
+    """True only if EVERY spot of the name sits directly inside one of the safe folders."""
+    if not places or not spots or ".." in low:              # no climbing out of a safe folder
+        return False
+    path = low.replace("\\", "/")
+    folders = [p.replace("\\", "/").rstrip("/") + "/" for p in places]
+    return all(any(re.search(r"(?<![\w.-])" + re.escape(f) + r"$", path[:i]) for f in folders) for i in spots)
+
+
+def reads_raw(low: str) -> bool:
+    return bool(READ_CMD.search(low) or READ_CALL.search(low))
+
+
 def flag_present(flag: str, piece: str) -> bool:
     return re.search(rf"(?<!\S){re.escape(flag.lower())}(?!\S)", piece) is not None
 
@@ -105,23 +140,23 @@ def hits(text: str, items: list[dict], per_piece: bool) -> list[dict]:
         low = norm(piece)
         unglob = re.sub(r"\.db\?mode=ro\b", ".db", low)          # SQLite read-only URI, not a wildcard
         for it in items:
-            named = any(m.lower() in low for m in it["match"])
+            spots = [i for m in it["match"] for i in name_spots(low, m)]
             globbed = wildcard_hits(unglob, it)
-            if not (named or globbed):
+            if not (spots or globbed):
                 continue
             allow = it.get("allow_if", [])
             flags = [a for a in allow if a.startswith("--")]
             places = [a.lower() for a in allow if not a.startswith("--")]
-            in_place = any(p in low for p in places) and ".." not in low      # no climbing out of a safe folder
-            ok = not globbed and (in_place
+            ok = not globbed and (inside_safe_folder(low, spots, places)
                                   or (any(flag_present(f, low) for f in flags)
-                                      and not (per_piece and READ_TOOL.search(low))))
+                                      and not (per_piece and reads_raw(low))))
             if not ok and it not in out:
                 out.append(it)
     return out
 
 
 def negated_before(line: str, words: list[str]) -> bool:
+    line = DOUBLE_NEG.sub(lambda mo: " " * len(mo.group(0)), line)     # keep positions, drop "do not forget"
     low = line.lower()
     pos = [low.find(w.lower()) for w in words if w.lower() in low]
     if not pos:
