@@ -69,8 +69,15 @@ def add(file: Path, note: str, manifest: Path) -> tuple[bool, str]:
 
 
 def verify(manifest: Path) -> list[str]:
+    """Problems found; an empty list means every frozen file is unchanged.
+    A missing or empty manifest is a problem too: a wrong path must never look like a pass."""
+    if not manifest.is_file():
+        return [f"{manifest}: not found. Wrong folder? Use --manifest <path>."]
+    entries = load(manifest)["frozen"]
+    if not entries:
+        return [f"{manifest}: nothing is frozen yet"]
     bad = []
-    for e in load(manifest)["frozen"]:
+    for e in entries:
         p = (manifest.parent / e["file"])
         if not p.is_file():
             bad.append(f"{e['file']}: MISSING")

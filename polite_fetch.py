@@ -7,7 +7,8 @@
     else: print(result.reason)          # e.g. "too soon: next fetch after 14:05"
 
 Rules it follows, per site:
-  * robots.txt is checked first; a disallowed path is never fetched.
+  * robots.txt is checked first, with your user agent and timeout; a disallowed path is never fetched.
+    The robots.txt request counts as an attempt, so a blocked URL is not re-asked before the gap.
   * At most one attempt per min_gap_minutes. The attempt time is saved BEFORE the request, so a crash or a
     timeout still counts and a restart loop cannot hammer the site.
   * HTTP 429 (too many requests) or 403 (forbidden) = blocked: no retry, no other route, and a longer pause.
@@ -64,13 +65,25 @@ def _default_get(url: str, user_agent: str, timeout: float) -> tuple[int, bytes]
         return e.code, b""
 
 
-def _default_robots(url: str, user_agent: str) -> bool:
+def robots_allows(url: str, user_agent: str, timeout: float,
+                  get: Callable[[str, str, float], tuple[int, bytes]] = _default_get) -> bool:
+    """Read the site's robots.txt with OUR user agent and timeout, and ask if `url` may be fetched.
+    404 or another 4xx = no robots.txt, so allowed. 401/403 = everything disallowed.
+    5xx, a timeout or a network error = unknown, so not fetched (be safe)."""
     parts = urlsplit(url)
-    rp = urllib.robotparser.RobotFileParser(f"{parts.scheme}://{parts.netloc}/robots.txt")
+    robots_url = f"{parts.scheme}://{parts.netloc}/robots.txt"
     try:
-        rp.read()
+        status, body = get(robots_url, user_agent, timeout)
     except OSError:
-        return False                                   # robots.txt unreachable: be safe, don't fetch
+        return False
+    if status in (401, 403):
+        return False
+    if 400 <= status < 500:
+        return True
+    if status != 200:
+        return False
+    rp = urllib.robotparser.RobotFileParser(robots_url)
+    rp.parse(body.decode("utf-8", errors="replace").splitlines())
     return rp.can_fetch(user_agent, url)
 
 
@@ -78,12 +91,14 @@ class PoliteFetcher:
     def __init__(self, stamp_file: str | Path, min_gap_minutes: float = 60, pause_after_block_minutes: float = 120,
                  user_agent: str = "polite-fetch/1.0", timeout: float = 20,
                  get: Callable[[str, str, float], tuple[int, bytes]] = _default_get,
-                 robots_ok: Callable[[str, str], bool] = _default_robots,
+                 robots_ok: Callable[[str, str], bool] | None = None,
                  now: Callable[[], dt.datetime] = _now):
         self.stamp_file = Path(stamp_file)
         self.gap, self.block = min_gap_minutes, pause_after_block_minutes
         self.ua, self.timeout = user_agent, timeout
-        self._get, self._robots_ok, self._now = get, robots_ok, now
+        self._get, self._now = get, now
+        # default: robots.txt is read through the same get(), so it uses our user agent and timeout
+        self._robots_ok = robots_ok or (lambda u, a: robots_allows(u, a, self.timeout, self._get))
 
     # --- stamps (one entry per site) ---
     def _read(self) -> dict:
@@ -108,11 +123,11 @@ class PoliteFetcher:
         if nxt and now < nxt:
             why = " (blocked earlier)" if stamp.get("blocked_at") else ""
             return Result(False, reason=f"too soon: next fetch after {nxt.astimezone():%H:%M}{why}")
-        if not self._robots_ok(url, self.ua):
-            return Result(False, reason="robots.txt disallows this URL")
-        stamp["fetched_at"] = now.isoformat()             # recorded BEFORE the request
+        stamp["fetched_at"] = now.isoformat()             # recorded BEFORE any request, robots.txt included
         data[site] = stamp
         self._write(data)
+        if not self._robots_ok(url, self.ua):
+            return Result(False, reason="robots.txt disallows this URL (or could not be read)")
         try:
             status, body = self._get(url, self.ua, self.timeout)
         except OSError as e:

@@ -18,11 +18,12 @@ Standard library only. Python 3.10+. Windows, macOS and Linux.
 ```bash
 cp rules.example.json rules.json        # then edit it
 python guard.py cmd "cat .env"          # -> guard: cmd REFUSED
-python guard.py cmd "python app.py production.db --count"   # -> OK (allowed flag)
+python guard.py cmd "python app.py production.db --count"   # -> OK (allowed flag on an allowed command)
+python guard.py cmd "cat production.db --count"            # -> REFUSED (cat is not an allowed command)
 python guard.py brief agent_brief.md    # check instructions before launching an agent
 
 python freeze.py add plan_v1.md "rules fixed before the test"
-python freeze.py verify                 # exit 1 if any frozen file changed
+python freeze.py verify                 # exit 1 if a frozen file changed, or FROZEN.json is missing
 python freeze.py digest                 # one hash to post somewhere you can't edit
 
 python -m unittest discover -s tests    # offline tests
@@ -78,12 +79,23 @@ Also add the agent's own deny rules for your secrets as a first wall, for exampl
 
 Other agents: call `guard.py cmd` from whatever pre-command hook they offer, and treat exit code 1 as "block".
 
+## Allow flags: name the command too
+
+An allow flag such as `--count` only clears a protected name when the command is one you trust. List those commands in `allow_cmd`:
+
+```json
+{ "match": ["production.db"], "rule": "...", "allow_if": ["--count", "--health", "snapshots/"], "allow_cmd": ["python app.py"] }
+```
+
+`python app.py production.db --count` passes. Anything else with `--count` is refused, whatever is put in front of it. Without `allow_cmd` the flags clear nothing (`python guard.py list` warns you). Safe folders (`snapshots/`) don't need `allow_cmd`.
+
 ## What `guard.py` catches
 - protected names anywhere in a command, checked **piece by piece** (`;` `&` `&&` `|` `||`, newlines, `$( )` and backticks)
 - simple disguises: `'prod'+'uction.db'`, `se"cre"ts.json`, `^`-escapes
 - wildcards aimed at a protected name: `*.env`, `prod*.db`, `secr?ts.json`
 - climbing out of a safe folder: `snapshots/../production.db`; a safe folder only counts when the name is **inside** it (`snapshots/production.db`, not `production.db snapshots/`)
-- an allow flag (`--count`) used next to a raw read tool (`sqlite3`, `cat`, `python -c` ...)
+- an allow flag (`--count`) on any command except the ones you list in `allow_cmd`: `cat`, `sudo cat`, `/bin/cat`, `bash -c`, `node -e`, `( ... )` and so on are all refused
+- a protected name used in a redirect: `< production.db`, `> production.db`
 - briefs that look like a ban but aren't: "Do not forget to open X"
 - briefs that say "Open X, never write" (the "never" comes too late) rather than "Never open X"
 - rules that expire by themselves (`"until": "2027-01-31"`)

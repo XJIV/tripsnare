@@ -100,7 +100,45 @@ class GuardCmd(unittest.TestCase):
                     "cmd /c type production.db --count",
                     "cmd.exe /c type production.db --count"]:
             self.assertTrue(self.refused(cmd), cmd)
-        self.assertFalse(self.refused("env LANG=C python app.py production.db --count"))
+        # only the exact allowed command is trusted; a wrapper in front of it is not
+        self.assertTrue(self.refused("env LANG=C python app.py production.db --count"))
+        self.assertFalse(self.refused("LANG=C python app.py production.db --count"))
+
+    def test_flag_only_clears_an_allowed_command(self):
+        for cmd in ["/bin/cat production.db --count",
+                    "c\\at production.db --count",
+                    "sudo -u root cat production.db --count",
+                    "bash --norc -c 'cat production.db' --count",
+                    "powershell -ExecutionPolicy Bypass -Command Get-Content production.db --count",
+                    "env -u X cat production.db --count",
+                    "timeout -s KILL 5 cat production.db --count",
+                    "( cat production.db --count )",
+                    "if true; then cat production.db --count; fi",
+                    "{ cat production.db --count; }",
+                    "node -e \"require('fs').readFileSync('production.db')\" --count",
+                    "perl -e 'open F, \"production.db\"' --count",
+                    "dd if=production.db --count",
+                    "Copy-Item production.db stolen.db --count",
+                    "python app.py.evil production.db --count",
+                    "python evil.py production.db --count"]:
+            self.assertTrue(self.refused(cmd), cmd)
+        for cmd in ["python app.py production.db --count",
+                    "  python app.py --health production.db",
+                    "python app.py production.db --count & python app.py production.db --health"]:
+            self.assertFalse(self.refused(cmd), cmd)
+
+    def test_redirect_to_or_from_a_name_is_never_cleared(self):
+        for cmd in ["python app.py --count < production.db",
+                    "python app.py --count > production.db",
+                    "python app.py --count 2>> production.db",
+                    "python app.py --count >production.db"]:
+            self.assertTrue(self.refused(cmd), cmd)
+
+    def test_name_variants_still_protected(self):
+        for cmd in ["cat .env2", "cat .env_prod", "cat ~/.ssh/id_rsa_old", "cat production.db1",
+                    "cat production.db-journal"]:
+            self.assertTrue(self.refused(cmd), cmd)
+        self.assertFalse(self.refused("echo $ENVIRONMENT.environment"))
 
     def test_until_date_expires(self):
         self.assertTrue(self.refused("cat results_holdout.csv", dt.date(2027, 1, 30)))
@@ -148,6 +186,13 @@ class Freeze(unittest.TestCase):
     def test_missing_input(self):
         with tempfile.TemporaryDirectory() as d:
             self.assertFalse(freeze.add(Path(d) / "nope.md", "", Path(d) / "F.json")[0])
+
+    def test_verify_fails_without_manifest(self):
+        with tempfile.TemporaryDirectory() as d:
+            self.assertIn("not found", freeze.verify(Path(d) / "FROZEN.json")[0])
+            empty = Path(d) / "EMPTY.json"
+            empty.write_text('{"frozen": []}', encoding="utf-8")
+            self.assertIn("nothing is frozen", freeze.verify(empty)[0])
 
     def test_digest_changes_with_manifest(self):
         with tempfile.TemporaryDirectory() as d:
@@ -255,6 +300,48 @@ class Polite(unittest.TestCase):
             pf, calls = self.make(d, [200], clock, robots=False)
             self.assertIn("robots", pf.fetch("https://a.test/x").reason)
             self.assertEqual(calls, [])
+
+    def test_robots_check_counts_as_an_attempt(self):
+        with tempfile.TemporaryDirectory() as d:
+            clock = [dt.datetime(2026, 12, 18, 10, 0, tzinfo=UTC)]
+            asked = []
+
+            def robots(u, a):
+                asked.append(u)
+                return False
+            pf = PoliteFetcher(Path(d) / "s.json", 60, 120, get=lambda u, a, t: (200, b""), robots_ok=robots,
+                               now=lambda: clock[0])
+            self.assertIn("robots", pf.fetch("https://a.test/x").reason)
+            self.assertIn("too soon", pf.fetch("https://a.test/x").reason)   # no second robots.txt request
+            self.assertEqual(len(asked), 1)
+
+    def test_default_robots_uses_own_agent_and_timeout(self):
+        with tempfile.TemporaryDirectory() as d:
+            clock = [dt.datetime(2026, 12, 18, 10, 0, tzinfo=UTC)]
+            seen = []
+
+            def get(url, ua, timeout):
+                seen.append((url, ua, timeout))
+                if url.endswith("/robots.txt"):
+                    return 200, b"User-agent: *\nDisallow: /private\n"
+                return 200, b"data"
+            pf = PoliteFetcher(Path(d) / "s.json", 60, 120, user_agent="my-bot/2", timeout=7, get=get,
+                               now=lambda: clock[0])
+            self.assertIn("robots", pf.fetch("https://a.test/private/x").reason)
+            self.assertEqual(seen[0], ("https://a.test/robots.txt", "my-bot/2", 7))
+            clock[0] += dt.timedelta(minutes=61)
+            self.assertTrue(pf.fetch("https://a.test/public").ok)
+
+    def test_default_robots_status_rules(self):
+        with tempfile.TemporaryDirectory() as d:
+            for status, allowed in [(404, True), (403, False), (401, False), (500, False)]:
+                pf = PoliteFetcher(Path(d) / f"s{status}.json", 60, 120,
+                                   get=lambda u, a, t, s=status: (s, b"") if u.endswith("robots.txt") else (200, b"x"))
+                self.assertEqual(pf.fetch("https://a.test/x").ok, allowed, status)
+            def boom(u, a, t):
+                raise OSError("timeout")
+            pf = PoliteFetcher(Path(d) / "sx.json", 60, 120, get=boom)
+            self.assertIn("robots", pf.fetch("https://a.test/x").reason)
 
     def test_attempt_recorded_even_if_network_fails(self):
         with tempfile.TemporaryDirectory() as d:

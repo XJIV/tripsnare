@@ -8,7 +8,8 @@
 
 The rules live in a JSON file (see rules.example.json):
   protected  files or names an agent must not touch. Each has "match" (names), "rule" (the reason),
-             an optional "allow_if" (exact flags such as --count, or safe folder names) and an optional
+             an optional "allow_if" (exact flags such as --count, or safe folder names), an optional
+             "allow_cmd" (the exact commands those flags may clear, e.g. "python app.py") and an optional
              "until" date (ISO, e.g. "2027-01-31"), after which the rule switches off by itself.
 
 How a command is checked:
@@ -18,7 +19,9 @@ How a command is checked:
   * Example and public copies (.env.example, .env.sample, id_rsa.pub) are not protected; .env.local is.
   * Simple disguises are undone: 'sec' + 'rets.db', se"cre"ts.db and ^-escapes are joined back.
   * A wildcard aimed at a protected name (secr*.db, secrets.d?) is refused even with an allow flag.
-  * An allow flag never clears a piece that also uses a raw read tool (cat, sqlite3, python -c, Get-Content ...).
+  * An allow flag clears a piece only when the piece IS one of the item's "allow_cmd" commands
+    (e.g. "python app.py"): not cat, sudo, env, bash -c, a full path or a bracket in front of it. Without
+    "allow_cmd", flags clear nothing. A name that is redirected (< name, > name) is never cleared.
 How a brief is checked:
   * A line naming a protected item is fine only if a forbidding word (never / do not / no / without ...)
     comes BEFORE the name on that line: "Never open X" passes, "Open X, never write" does not, and neither
@@ -42,16 +45,10 @@ HERE = Path(__file__).resolve().parent
 NEG = re.compile(r"\b(never|not|no|don't|do not|forbidden|without|nobody|refuse[sd]?|off-limits|must not)\b", re.I)
 # pieces: ; & && | || newlines, and the inside of $( ), <( ), >( ) and `backticks`
 SPLIT = re.compile(r";|&|\||\r?\n|[$<>]\(|\)|`")
-# a raw read tool: a command word at the start of a piece (after any wrappers), or a read call anywhere in it
-WRAPPERS = (r"(?:(?:sudo|xargs|env|time|nice|nohup|command|exec|stdbuf|timeout)\b(?:\s+-{1,2}[\w-]+(?:\s+\d+)?)*\s+"
-            r"|[a-z_]\w*=\S*\s+"                                         # VAR=value
-            r"|\d+(?:\.\d+)?[smhd]?\s+(?=\S)"                            # timeout 10 cat ...
-            r"|(?:ba|z|da|k)?sh(?:\.exe)?\s+(?:-\w+\s+)*"                # bash -c, sh -lc
-            r"|(?:powershell|pwsh)(?:\.exe)?\s+(?:-\w+\s+)*"             # powershell -NoProfile -Command
-            r"|cmd(?:\.exe)?\s+(?:/\w\s+)*)")                            # cmd /c
-READ_CMD = re.compile(r"^\s*" + WRAPPERS + r"*(sqlite3|get-content|gc|type|copy|cp|cat|head|tail|sed|awk|grep|"
-                      r"select-string|more|less|strings|xxd|od|base64)\b", re.I)
-READ_CALL = re.compile(r"open\(|connect\(|read_text|read_bytes|python\S*\s+-c\b", re.I)
+# leading VAR=value assignments (LANG=C python app.py ...) are not a command of their own
+ASSIGNMENTS = re.compile(r"^\s*(?:[a-z_]\w*=\S*\s+)*")
+# the token just before a name is a redirect: < production.db, > production.db, 2>> ./production.db
+REDIRECTED = re.compile(r"[<>]\s*[^\s<>]*$")
 # "do not forget to open X" is an instruction, not a ban
 DOUBLE_NEG = re.compile(r"\b(?:never|not|don't|do not|no)\s+(?:forget|fail|hesitate|neglect|skip|miss)\b", re.I)
 # copies that are safe by convention: .env.example, id_rsa.pub ...
@@ -112,12 +109,12 @@ def wildcard_hits(low: str, it: dict) -> bool:
 
 
 def name_spots(low: str, name: str) -> list[int]:
-    """Where a protected name appears as a file name. .env matches .env and .env.local,
-    not .environment, .env.example or .env.sample."""
+    """Where a protected name appears as a file name. .env matches .env, .env.local, .env2 and .env_prod;
+    not .environment (a letter means a different word), .env.example or .env.sample."""
     out = []
     for mo in re.finditer(re.escape(name.lower()), low):
         rest = low[mo.end():]
-        if re.match(r"\w", rest) or SAFE_SUFFIX.match(rest):
+        if re.match(r"[a-z]", rest) or SAFE_SUFFIX.match(rest):
             continue
         out.append(mo.start())
     return out
@@ -132,8 +129,16 @@ def inside_safe_folder(low: str, spots: list[int], places: list[str]) -> bool:
     return all(any(re.search(r"(?<![\w.-])" + re.escape(f) + r"$", path[:i]) for f in folders) for i in spots)
 
 
-def reads_raw(low: str) -> bool:
-    return bool(READ_CMD.search(low) or READ_CALL.search(low))
+def runs_allowed_cmd(low: str, cmds: list[str]) -> bool:
+    """True if the piece IS one of the allowed commands (python app.py ...), not just mentions it.
+    Anything in front of it (sudo, env, bash -c, a full path, a bracket) means it is not trusted."""
+    rest = ASSIGNMENTS.sub("", low, count=1).rstrip()
+    return any(rest == c or rest.startswith(c + " ") for c in cmds)
+
+
+def redirected(low: str, spots: list[int]) -> bool:
+    """True if any spot of the name is the target or source of a redirect (< name, > name, 2>> name)."""
+    return any(REDIRECTED.search(low[:i]) for i in spots)
 
 
 def flag_present(flag: str, piece: str) -> bool:
@@ -153,9 +158,11 @@ def hits(text: str, items: list[dict], per_piece: bool) -> list[dict]:
             allow = it.get("allow_if", [])
             flags = [a for a in allow if a.startswith("--")]
             places = [a.lower() for a in allow if not a.startswith("--")]
-            ok = not globbed and (inside_safe_folder(low, spots, places)
-                                  or (any(flag_present(f, low) for f in flags)
-                                      and not (per_piece and reads_raw(low))))
+            cmds = [c.lower().strip() for c in it.get("allow_cmd", []) if c.strip()]
+            # in a command, a flag clears the name only for an allowed command, and never for a redirect
+            flag_ok = any(flag_present(f, low) for f in flags) and (
+                not per_piece or (runs_allowed_cmd(low, cmds) and not redirected(low, spots)))
+            ok = not globbed and (inside_safe_folder(low, spots, places) or flag_ok)
             if not ok and it not in out:
                 out.append(it)
     return out
@@ -219,6 +226,11 @@ def show(rules: dict) -> int:
     for it in active(rules):
         extra = f"  [until {it['until']}]" if it.get("until") else ""
         print(f"  - {', '.join(it['match'])}: {it['rule']}{extra}")
+        flags = [a for a in it.get("allow_if", []) if a.startswith("--")]
+        if flags and not it.get("allow_cmd"):
+            print(f"    note: {', '.join(flags)} clear nothing until you add \"allow_cmd\" (e.g. [\"python app.py\"])")
+        elif flags:
+            print(f"    {', '.join(flags)} allowed only for: {', '.join(it['allow_cmd'])}")
     return 0
 
 

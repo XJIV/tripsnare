@@ -1,20 +1,37 @@
 {
-  "_help": "Copy to rules.json and edit. 'match' = names to watch, 'rule' = the reason shown on refusal, 'allow_if' = exact flags or safe folders that clear it, 'until' = ISO date when the rule switches off.",
+  "_help": "Copy to rules.json and edit. 'match' = names to watch, 'rule' = the reason shown on refusal, 'allow_if' = exact flags or safe folders that clear it, 'allow_cmd' = the exact commands those flags may clear, 'until' = ISO date when the rule switches off.",
   "protected": [
     {
-      "match": [".env", "secrets.json", "id_rsa"],
+      "match": [
+        ".env",
+        "secrets.json",
+        "id_rsa"
+      ],
       "rule": "Secrets: agents never read or copy key files."
     },
     {
-      "match": ["results_holdout.csv"],
+      "match": [
+        "results_holdout.csv"
+      ],
       "rule": "Hold-out results stay sealed until the review date, so nobody tunes on them.",
       "until": "2027-01-31"
     },
     {
-      "match": ["production.db"],
-      "rule": "The live database is read only through the app's own --count / --health flags, or from a copy in snapshots/.",
-      "allow_if": ["--count", "--health", "snapshots/"]
+      "match": [
+        "production.db"
+      ],
+      "rule": "The live database is read only through the app's own --count / --health flags (python app.py), or from a copy in snapshots/.",
+      "allow_if": [
+        "--count",
+        "--health",
+        "snapshots/"
+      ],
+      "allow_cmd": [
+        "python app.py"
+      ]
     }
   ],
-  "brief_must_mention": ["RULES.md"]
+  "brief_must_mention": [
+    "RULES.md"
+  ]
 }
