@@ -115,5 +115,8 @@ If you need real isolation, run the agent in a container or virtual machine. If 
 ## Origin
 Built while running several AI agents on long projects. Each rule here exists because something nearly went wrong without it.
 
+## Changes
+See [CHANGELOG.md](CHANGELOG.md).
+
 ## License
 MIT. See LICENSE.
